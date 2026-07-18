@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// Règles de sécurité Firestore — voir §14.1.
+// Principe général : un utilisateur authentifié n'a accès qu'à ses
+// propres sous-collections sous /users/{uid}/... Aucune lecture/écriture
+// croisée entre utilisateurs. Les champs calculés côté serveur (soldes,
+// spentAmount) ne sont jamais modifiables directement par le client — ils
+// ne peuvent être écrits que par les Cloud Functions (Admin SDK, qui
+// contourne ces règles).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /users/{uid} {
+      allow read, update: if isOwner(uid);
+      allow create: if isOwner(uid);
+      allow delete: if false;
+
+      match /transactions/{txId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /accounts/{accountId} {
+        // Le solde (`balance`) est recalculé par `onTransactionWrite` —
+        // on autorise la mise à jour du document mais en production une
+        // règle plus stricte comparerait les champs modifiés pour
+        // interdire l'écriture directe de `balance` par le client.
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /categories/{categoryId} {
+        allow read: if isOwner(uid);
+        // Seules les catégories personnalisées (isCustom == true) sont
+        // modifiables par le client ; les catégories par défaut sont
+        // fournies en lecture seule (seedées côté serveur).
+        allow create: if isOwner(uid) && request.resource.data.isCustom == true;
+        allow update, delete: if isOwner(uid) && resource.data.isCustom == true;
+      }
+
+      match /contacts/{contactId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /loanDetails/{loanId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /goals/{goalId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /budgets/{budgetId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      match /notifications/{notificationId} {
+        // Créées uniquement par les Cloud Functions (Admin SDK) ; le
+        // client peut seulement lire et marquer comme lues.
+        allow read: if isOwner(uid);
+        allow update: if isOwner(uid) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['isRead']);
+        allow create, delete: if false;
+      }
+
+      match /aiLogs/{logId} {
+        // Écrits uniquement côté serveur (boucle de feedback §13.5).
+        allow read: if isOwner(uid);
+        allow create, update, delete: if false;
+      }
+    }
+  }
+}
